@@ -1,5 +1,8 @@
 package org.example.demo;
 
+import javafx.animation.KeyFrame;
+import javafx.animation.KeyValue;
+import javafx.animation.Timeline;
 import javafx.application.Application;
 import javafx.scene.Group;
 import javafx.scene.Scene;
@@ -9,9 +12,8 @@ import javafx.scene.image.ImageView;
 import javafx.scene.input.MouseButton;
 import javafx.scene.paint.Color;
 import javafx.scene.shape.*;
-import javafx.scene.transform.Rotate;
 import javafx.stage.Stage;
-import kotlin.sequences.USequencesKt;
+import javafx.util.Duration;
 
 import java.util.*;
 
@@ -20,66 +22,58 @@ public class MapVizualizer extends Application {
     private double lastMouseX;
     private double lastMouseY;
     private double minLat, maxLat, minLon, maxLon;
-    private DijikstraRouteBuilder algo;
-    private DijikstraRouteBuilder.PathResult currentpath;
-    private long start;
-    private long end;
-    private DijikstraRouteBuilder.PathResult lastResult;
-    private static DijikstraRouteBuilder staticAlgo;
-    private static long staticStart, staticEnd;
-    private static final String MAP_OMSK = "/omsk/img_1.png";
+    private PathResult lastResult;
+    private static RouteBuilder staticAlgo;
+    private static final String MAP_OMSK = "/omsk/omskMap3.png";
     private static final double ZOOM_SPEED = 0.01;
     private double zoomFactor = 1.0;
     private static final double MIN_ZOOM = 1;
     private static final double MAX_ZOOM = 3.0;
     private Long selectedStart = null;
     private Long selectedEnd = null;
-    private Circle startMarker;
-    private Circle endMarker;
     private boolean isSelectingStart = true;
     private Map<Long, Circle> nodeCircles = new HashMap<>();
     private static final double NODE_CLICK_RADIUS = 5;
     private boolean useAStar = false;
     private Button toggleAlgoButton;
-//            410392219 410248097
+    private boolean isPathBuilding = false;
+
+
+    private DijkstraRouteBuilder dijkstraAlgo;
+    private AStarRouteBuilder aStarAlgo;
+    private RouteBuilder currentAlgo;
+
+    private static DijkstraRouteBuilder staticDijkstra;
+    private static AStarRouteBuilder staticAStar;
+
+    private Timeline pathAnimation;
 
     public MapVizualizer() {
     }
 
-//    public static void launch(DijikstraRouteBuilder algo, long start, long end) {
-//        staticAlgo = algo;
-//        staticStart = start;
-//        staticEnd = end;
-//        launch();
-//    }
-
-    public static void launch(DijikstraRouteBuilder algo) {
-        staticAlgo = algo;
+    public static void launch(DijkstraRouteBuilder dijkstra, AStarRouteBuilder aStar) {
+        staticDijkstra = dijkstra;
+        staticAStar = aStar;
         launch();
     }
 
     @Override
     public void init() throws Exception {
-        this.algo = staticAlgo;
-        this.start = staticStart;
-        this.end = staticEnd;
+        this.dijkstraAlgo = staticDijkstra;
+        this.aStarAlgo = staticAStar;
+        this.currentAlgo = dijkstraAlgo;
         bounds();
     }
 
     private Group mapLayer = new Group();
 
     public void InitMap() {
-        Image mapImage = new Image(getClass().getResourceAsStream(MAP_OMSK),
+        Image mapImage = new Image(Objects.requireNonNull(getClass().getResourceAsStream(MAP_OMSK)),
                 1000, 800, true, false);
         ImageView mapView = new ImageView(mapImage);
-        Rotate rotation = new Rotate();
-        rotation.setAngle(0);
-        rotation.setPivotX(500);
-        rotation.setPivotY(400);
-        mapView.getTransforms().add(rotation);
+        mapView.setX(-80);
+        mapView.setY(50);
         mapLayer.getChildren().add(mapView);
-
-//        root.getChildren().add(0, mapLayer);
     }
 
     private void bounds() {
@@ -88,7 +82,7 @@ public class MapVizualizer extends Application {
         minLon = Double.MAX_VALUE;
         maxLon = -Double.MAX_VALUE;
 
-        for (NodeClass.Node node : algo.getNodes().values()) {
+        for (Node node : currentAlgo.getNodes().values()) {
             minLon = Math.min(minLon, node.getLon());
             maxLon = Math.max(maxLon, node.getLon());
             minLat = Math.min(minLat, node.getLat());
@@ -104,11 +98,11 @@ public class MapVizualizer extends Application {
 
     private void drawPath(boolean drawAllEdges) {
         if (drawAllEdges) {
-            for (Map.Entry<Long, List<Long>> entry : algo.getAdjList().entrySet()) {
-                NodeClass.Node u = algo.getNodes().get(entry.getKey());
+            for (Map.Entry<Long, List<Long>> entry : currentAlgo.getAdjList().entrySet()) {
+                Node u = currentAlgo.getNodes().get(entry.getKey());
                 if (u == null) continue;
                 for (long vId : entry.getValue()) {
-                    NodeClass.Node v = algo.getNodes().get(vId);
+                    Node v = currentAlgo.getNodes().get(vId);
                     if (v == null) continue;
                     if (u.getId() < vId) {
                         drawLine(u, v, false);
@@ -116,14 +110,14 @@ public class MapVizualizer extends Application {
                 }
             }
         }
-        for (NodeClass.Node node : algo.getNodes().values()) {
+        for (Node node : currentAlgo.getNodes().values()) {
             drawNode(node, false);
         }
 
         if (lastResult != null && lastResult.path != null && !lastResult.path.isEmpty()) {
             for (int i = 0; i < lastResult.path.size() - 1; i++) {
-                NodeClass.Node a = lastResult.path.get(i);
-                NodeClass.Node b = lastResult.path.get(i + 1);
+                Node a = lastResult.path.get(i);
+                Node b = lastResult.path.get(i + 1);
                 drawLine(a, b, true);
             }
             drawStartEndNode(lastResult.path.get(0), Color.GREEN);
@@ -131,11 +125,7 @@ public class MapVizualizer extends Application {
         }
     }
 
-    private void findAndDrawPath(long startId, long endId) {
-        lastResult = algo.dijkstra(startId, endId);
-    }
-
-    private void drawLine(DijikstraRouteBuilder.Node u, DijikstraRouteBuilder.Node v, boolean isPath) {
+    private void drawLine(Node u, Node v, boolean isPath) {
         Line line = new Line(
                 toScreenX(u.getLon()), toScreenY(u.getLat()),
                 toScreenX(v.getLon()), toScreenY(v.getLat())
@@ -147,9 +137,7 @@ public class MapVizualizer extends Application {
         mapLayer.getChildren().add(line);
     }
 
-
-
-    private void drawNode(DijikstraRouteBuilder.Node node, boolean isPath) {
+    private void drawNode(Node node, boolean isPath) {
         double raduis = isPath ? 3 : 1;
 
         Circle circle = new Circle(toScreenX(node.getLon()), toScreenY(node.getLat()), raduis);
@@ -159,32 +147,97 @@ public class MapVizualizer extends Application {
 
         circle.setOnMouseClicked(event -> {
             event.consume();
-            handleNodeClick((NodeClass.Node) circle.getUserData());
+            handleNodeClick((Node) circle.getUserData());
         });
 
         circle.setOnMouseEntered(event -> {
-            if (!isPath && node.getId() != selectedStart && node.getId() != selectedEnd) {
-                circle.setStroke(Color.ORANGE);
-                circle.setStrokeWidth(0.5);
+            if (!Objects.equals(node.getId(), selectedStart) && !Objects.equals(node.getId(), selectedEnd)) {
+                if (circle.equals(Color.RED)) {
+                    circle.setStroke(Color.YELLOW);
+                    circle.setStrokeWidth(0.5);
+                } else if (circle.equals(Color.BLUE) || circle.equals(Color.GREEN)) {
+                    circle.setStroke(Color.BLACK);
+                    circle.setStrokeWidth(0.5);
+                }
             } else {
                 circle.setStroke(Color.TRANSPARENT);
             }
         });
 
         circle.setOnMouseExited(mouseEvent -> {
-            if ((node.getId() != selectedStart) && (node.getId() != selectedEnd)) {
+            if (!Objects.equals(node.getId(), selectedStart) &&
+                    !Objects.equals(node.getId(), selectedEnd)) {
                 circle.setStroke(Color.TRANSPARENT);
                 circle.setStrokeWidth(1);
             }
         });
 
-        //if (nodeIdEquals(node.getId(), selectedStart) || nodeIdEquals(node.getId(), selectedEnd)) {
-        //    resetSelection();
-        //    return;
-        //}
-
         mapLayer.getChildren().add(circle);
         nodeCircles.put(node.getId(), circle);
+    }
+
+    private void drawStartEndNode(Node node, Color color) {
+        Circle circle = new Circle(toScreenX(node.getLon()), toScreenY(node.getLat()), 5);
+        circle.setFill(color);
+        circle.setStroke(Color.BLACK);
+        mapLayer.getChildren().add(circle);
+    }
+
+    private void animatePathDrawingSmooth(List<Node> path) {
+        if (path == null || path.size() < 2) return;
+
+        final int[] currentIndex = {0};
+        final double segmentDelay = 80;
+
+        pathAnimation = new Timeline();
+        pathAnimation.setCycleCount(1);
+
+        for (int i = 0; i < path.size() - 1; i++) {
+            final int idx = i;
+            KeyFrame keyFrame = new KeyFrame(
+                    Duration.millis(segmentDelay * (i + 1)),
+                    event -> {
+                        if (!isPathBuilding || selectedStart == null || selectedEnd == null) {
+                            return;
+                        }
+
+                        Node a = path.get(idx);
+                        Node b = path.get(idx + 1);
+
+                        drawStartEndNode(path.get(0), Color.GREEN);
+
+                        Line line = new Line(
+                                toScreenX(a.getLon()), toScreenY(a.getLat()),
+                                toScreenX(b.getLon()), toScreenY(b.getLat())
+                        );
+                        line.setStrokeWidth(2.0);
+                        line.setStroke(Color.YELLOW);
+                        line.setStrokeLineCap(StrokeLineCap.ROUND);
+
+                        line.setOpacity(0);
+                        mapLayer.getChildren().add(line);
+
+                        Timeline fade = new Timeline(
+                                new KeyFrame(Duration.ZERO, new KeyValue(line.opacityProperty(), 0)),
+                                new KeyFrame(Duration.millis(300), new KeyValue(line.opacityProperty(), 1))
+                        );
+                        fade.play();
+
+                        if (idx == path.size() - 2) {
+                            Timeline markerDelay = new Timeline(
+                                    new KeyFrame(Duration.millis(300), e -> {
+                                        drawStartEndNode(path.get(path.size() - 1), Color.BLUE);
+                                    })
+                            );
+                            markerDelay.play();
+                        }
+                    }
+            );
+            pathAnimation.getKeyFrames().add(keyFrame);
+        }
+
+        pathAnimation.setOnFinished(e -> isPathBuilding = false);
+        pathAnimation.play();
     }
 
     private double toScreenX(double lon) {
@@ -197,33 +250,33 @@ public class MapVizualizer extends Application {
         return (lat - minLat) / (maxLat - minLat) * height;
     }
 
-    private void handleNodeClick(NodeClass.Node node) {
+    private void handleNodeClick(Node node) {
         long nodeId = node.getId();
 
-        if (nodeId == (selectedStart != null ? selectedStart : -1) || nodeId == (selectedEnd != null ? selectedEnd : -1)) {
+        if (Objects.equals(nodeId, selectedStart) || Objects.equals(nodeId, selectedEnd)) {
             resetSelection();
             return;
         }
-        if (isSelectingStart){
+        if (isSelectingStart) {
             if (selectedStart != null) {
-                updateNodeStyle(selectedStart, Color.RED, 0);
+                updateNodeStyle(selectedStart, Color.RED, 0, Color.RED);
             }
-            if  (selectedEnd != null) {
-                updateNodeStyle(selectedEnd, Color.RED, 0);
+            if (selectedEnd != null) {
+                updateNodeStyle(selectedEnd, Color.RED, 0, Color.RED);
             }
             clearPath();
 
             selectedStart = nodeId;
-            updateNodeStyle(nodeId, Color.GREEN, NODE_CLICK_RADIUS);
+            updateNodeStyle(nodeId, Color.GREEN, NODE_CLICK_RADIUS, Color.BLACK);
             isSelectingStart = false;
         } else {
             if (selectedEnd != null) {
-                updateNodeStyle(selectedEnd, Color.RED, 0);
+                updateNodeStyle(selectedEnd, Color.RED, 0, Color.RED);
             }
             clearPath();
 
             selectedEnd = nodeId;
-            updateNodeStyle(nodeId, Color.BLUE, NODE_CLICK_RADIUS);
+            updateNodeStyle(nodeId, Color.BLUE, NODE_CLICK_RADIUS, Color.BLACK);
 
             if (selectedStart != null && selectedEnd != null) {
                 buildRoute();
@@ -234,34 +287,31 @@ public class MapVizualizer extends Application {
 
     }
 
-    private void updateNodeStyle(long nodeId, Color color, double radius) {
-            Circle circle = nodeCircles.get(nodeId);
-            if (circle != null) {
-                circle.setFill(color);
-                circle.setRadius(radius);
-//                circle.setStroke(Color.BLACK);
-//                circle.setStrokeWidth(1);
-            }
+    private void updateNodeStyle(long nodeId, Color color, double radius, Color stroke) {
+        Circle circle = nodeCircles.get(nodeId);
+        if (circle != null) {
+            circle.setFill(color);
+            circle.setRadius(radius);
+            circle.setStroke(stroke);
+            circle.setStrokeWidth(0.5);
+        }
     }
 
     private void resetSelection() {
-        if (selectedStart != null) {updateNodeStyle(selectedStart, Color.RED, 1);}
-        if (selectedEnd != null) {updateNodeStyle(selectedEnd, Color.RED, 1);}
+        isPathBuilding = false;
+        stopAnimation();
+
+        if (selectedStart != null) {
+            updateNodeStyle(selectedStart, Color.RED, 1, Color.RED);
+        }
+        if (selectedEnd != null) {
+            updateNodeStyle(selectedEnd, Color.RED, 1, Color.RED);
+        }
         clearPath();
         selectedStart = null;
         selectedEnd = null;
         isSelectingStart = true;
         lastResult = null;
-
-//        if (startMarker != null) {
-//            mapLayer.getChildren().remove(startMarker);
-//            startMarker = null;
-//        }
-//        if (endMarker != null) {
-//            mapLayer.getChildren().remove(endMarker);
-//            endMarker = null;
-//        }
-
     }
 
     private void clearPath() {
@@ -272,50 +322,58 @@ public class MapVizualizer extends Application {
                 if (Color.YELLOW.equals(line.getStroke())) {
                     toRemove.add(node);
                 }
+            } else if (node instanceof Circle) {
+                Circle circle = (Circle) node;
+                if (Color.GREEN.equals(circle.getFill()) || Color.BLUE.equals(circle.getFill())) {
+                    toRemove.add(node);
+                }
             }
         }
         mapLayer.getChildren().removeAll(toRemove);
     }
 
-//    private boolean nodeIdEquals(Long a, Long b) {
-//        if (a == null) return b == null;
-//        return a.equals(b);
-//    }
-
     private void buildRoute() {
-        clearPath();
-
-        if (useAStar) {
-            lastResult = algo.AStar(selectedStart, selectedEnd);
-        } else {
-            lastResult = algo.dijkstra(selectedStart, selectedEnd);
+        if (isPathBuilding) {
+            return;
         }
 
+        clearPath();
+
+        lastResult = currentAlgo.findPath(selectedStart, selectedEnd);
+
         if (lastResult != null && lastResult.path != null && lastResult.path.size() > 1) {
-            for (int i = 0; i < lastResult.path.size() - 1; i++) {
-                NodeClass.Node a = lastResult.path.get(i);
-                NodeClass.Node b = lastResult.path.get(i + 1);
-                drawLine(a, b, true);
-            }
+            isPathBuilding = true;
+            animatePathDrawingSmooth(lastResult.path);
+
         } else {
             System.out.println("Path not found");
             if (selectedStart != null) {
-                updateNodeStyle(selectedStart, Color.GREEN, NODE_CLICK_RADIUS);
+                updateNodeStyle(selectedStart, Color.GREEN, NODE_CLICK_RADIUS, Color.BLACK);
             }
             if (selectedEnd != null) {
-                updateNodeStyle(selectedEnd, Color.BLUE, NODE_CLICK_RADIUS);
+                updateNodeStyle(selectedEnd, Color.BLUE, NODE_CLICK_RADIUS, Color.BLACK);
             }
-
-
         }
+        compareAlgorithms();
     }
 
-    private void drawStartEndNode(DijikstraRouteBuilder.Node node, Color color) {
-        Circle circle = new Circle(toScreenX(node.getLon()), toScreenY(node.getLat()), 3);
-        circle.setFill(color);
-        circle.setStroke(Color.BLACK);
-        mapLayer.getChildren().add(circle);
-//        root.getChildren().add(circle);
+    private void compareAlgorithms() {
+        if (selectedStart == null && selectedEnd == null) {
+            return;
+        }
+        long startDijkstra = System.nanoTime();
+        dijkstraAlgo.findPath(selectedStart, selectedEnd);
+        long endDijkstra = System.nanoTime();
+
+        long startAStar = System.nanoTime();
+        aStarAlgo.findPath(selectedStart, selectedEnd);
+        long endAStar = System.nanoTime();
+
+        double timeDijkstra = (endDijkstra - startDijkstra) / 1_000_000.0;
+        double timeAStar = (endAStar - startAStar) / 1_000_000.0;
+
+        System.out.printf("Dijkstra=%.2fms, A*=%.2fms, Speedup=%.1fx%n",
+                timeDijkstra, timeAStar, timeDijkstra / timeAStar);
     }
 
     private Group createGroupControls() {
@@ -324,7 +382,12 @@ public class MapVizualizer extends Application {
         toggleAlgoButton.setLayoutX(10);
         toggleAlgoButton.setLayoutY(10);
         toggleAlgoButton.setText("Algorithm Dijikstra");
-        toggleAlgoButton.setStyle("-fx-background-color: #1fc4e1" + "\"-fx-font-size: 12px;" + "-fx-padding 8 16;" + "-fx-cursor: hand;");
+        toggleAlgoButton.setStyle(
+                "-fx-background-color: #1fc4e1; " +
+                        "-fx-font-size: 12px; " +
+                        "-fx-padding: 8 16; " +
+                        "-fx-cursor: hand;"
+        );
 
         toggleAlgoButton.setOnAction(event -> toggleAlgorithm());
 
@@ -337,12 +400,14 @@ public class MapVizualizer extends Application {
         if (useAStar) {
             toggleAlgoButton.setText("Algo A*");
             toggleAlgoButton.setStyle("-fx-background-color: #00ff73;");
-
+            currentAlgo = aStarAlgo;
         } else {
             toggleAlgoButton.setText("Algo Dijikstra");
             toggleAlgoButton.setStyle("-fx-background-color: #1fc4e1;");
+            currentAlgo = dijkstraAlgo;
         }
         if (selectedStart != null && selectedEnd != null) {
+            stopAnimation();
             buildRoute();
         }
     }
@@ -401,29 +466,21 @@ public class MapVizualizer extends Application {
         });
     }
 
-    private void drawCurrentPath() {
-        if (lastResult != null && lastResult.path.size() > 1) {
-            for (int i = 0; i < lastResult.path.size() - 1; i++) {
-                NodeClass.Node a = lastResult.path.get(i);
-                NodeClass.Node b = lastResult.path.get(i + 1);
-                drawLine(a,b,true);
-            }
+    public void stopAnimation() {
+        if (pathAnimation != null) {
+            pathAnimation.stop();
+            pathAnimation = null;
         }
+        isPathBuilding = false;
+
     }
 
     @Override
     public void start(Stage stage) {
-        Group root = new Group();
-
-//        root.getChildren().add(mapLayer);
-
         Scene scene = new Scene(mapLayer, 1280, 720);
         InitMap();
 
-        Group uiLayer = new Group();
         Group controls = createGroupControls();
-//        uiLayer.getChildren().add(controls);
-//        root.getChildren().add(controls);
 
         mapLayer.getChildren().add(controls);
 
