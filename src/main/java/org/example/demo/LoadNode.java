@@ -6,8 +6,8 @@ import java.util.HashMap;
 import java.util.Map;
 
 public class LoadNode {
-    public static Map<Long, NodeClass.Node> loadNodes(String path) throws IOException {
-        Map<Long, NodeClass.Node> nodes = new HashMap<>();
+    public static Map<Long, Node> loadNodes(String path) throws IOException {
+        Map<Long, Node> nodes = new HashMap<>();
 
         try (InputStream is = LoadNode.class.getResourceAsStream(path)) {
             if (is == null) {
@@ -22,7 +22,7 @@ public class LoadNode {
                         long id = Long.parseLong(parts[0].trim());
                         double lon = Double.parseDouble(parts[1].trim());
                         double lat = Double.parseDouble(parts[2].trim());
-                        nodes.put(id, new NodeClass.Node(id, lon, lat));
+                        nodes.put(id, new Node(id, lon, lat));
                     }
                 }
             }
